@@ -1,0 +1,791 @@
+<script>
+/* ============================================================
+   GOED BOS — REKAP HARIAN
+   Client.js — Full SPA state machine
+   ============================================================ */
+
+// ============================================================
+// APP STATE
+// ============================================================
+
+var APP = {
+  screen:          'signin',
+  location:        null,      // { locationId, displayName, emoji }
+  staffName:       '',
+  products:        [],        // [{ productId, name, category, emoji, normalPrice }]
+  openingStocks:   {},        // { productId: number } — locked at sign-in
+  closingStocks:   {},        // { productId: number } — user edits these
+  cashIn:          0,
+  cashOut:         0,
+  cashNotes:       '',
+  generalNotes:    '',
+  isUpdate:        false,
+  prevSessionId:   null,
+  prevSubmittedAt: null,
+  lastResult:      null       // stored after successful submit
+};
+
+// Locations injected by server template
+var LOCATIONS = [];
+
+// ============================================================
+// INIT
+// ============================================================
+
+(function init() {
+  try {
+    LOCATIONS = JSON.parse('<?= locationsJson ?>');
+  } catch (e) {
+    LOCATIONS = [];
+  }
+
+  populateLocationSelect();
+  setupSigninHandlers();
+  setupRecapHandlers();
+  setupSuccessHandlers();
+})();
+
+// ============================================================
+// SCREEN MANAGEMENT
+// ============================================================
+
+function showScreen(name) {
+  document.querySelectorAll('.screen').forEach(function(s) {
+    s.classList.remove('active');
+  });
+  var target = document.getElementById('screen-' + name);
+  if (target) target.classList.add('active');
+  APP.screen = name;
+  window.scrollTo(0, 0);
+}
+
+// ============================================================
+// LOADING & TOAST
+// ============================================================
+
+function showLoading(text) {
+  var overlay = document.getElementById('loading-overlay');
+  document.getElementById('loading-text').textContent = text || 'Memuat…';
+  overlay.classList.remove('hidden');
+}
+
+function hideLoading() {
+  document.getElementById('loading-overlay').classList.add('hidden');
+}
+
+var toastTimer = null;
+function showToast(msg, duration) {
+  var el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('visible');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(function() {
+    el.classList.remove('visible');
+  }, duration || 2800);
+}
+
+// ============================================================
+// SCREEN 1 — SIGN IN
+// ============================================================
+
+function populateLocationSelect() {
+  var sel = document.getElementById('sel-location');
+  LOCATIONS.forEach(function(loc) {
+    var opt = document.createElement('option');
+    opt.value = loc.locationId;
+    opt.textContent = (loc.emoji || '🏪') + ' ' + loc.displayName;
+    sel.appendChild(opt);
+  });
+}
+
+function setupSigninHandlers() {
+  var sel     = document.getElementById('sel-location');
+  var staff   = document.getElementById('inp-staff');
+  var pinRow  = document.getElementById('pin-row');
+  var pinFields = Array.from(pinRow.querySelectorAll('.pin-field'));
+  var btnSignin = document.getElementById('btn-signin');
+
+  function checkSigninReady() {
+    var hasLoc  = sel.value !== '';
+    var hasName = staff.value.trim() !== '';
+    var hasPin  = pinFields.every(function(f) { return f.value !== ''; });
+    btnSignin.disabled = !(hasLoc && hasName && hasPin);
+  }
+
+  sel.addEventListener('change', checkSigninReady);
+  staff.addEventListener('input', checkSigninReady);
+
+  // PIN field auto-advance, backspace, paste
+  pinFields.forEach(function(field, idx) {
+    field.addEventListener('input', function(e) {
+      var val = field.value;
+      // Keep only last digit
+      if (val.length > 1) val = val.slice(-1);
+      if (!/^\d$/.test(val)) { field.value = ''; return; }
+      field.value = val;
+      updatePinStyle(pinFields);
+
+      if (idx < 3) {
+        pinFields[idx + 1].focus();
+      } else {
+        field.blur();
+        // Auto-submit if all ready
+        if (!btnSignin.disabled) btnSignin.click();
+      }
+      checkSigninReady();
+    });
+
+    field.addEventListener('keydown', function(e) {
+      if (e.key === 'Backspace') {
+        if (field.value === '' && idx > 0) {
+          pinFields[idx - 1].value = '';
+          pinFields[idx - 1].focus();
+          updatePinStyle(pinFields);
+          checkSigninReady();
+        }
+      }
+    });
+
+    // Paste support — distribute digits across all 4 fields
+    field.addEventListener('paste', function(e) {
+      e.preventDefault();
+      var text = (e.clipboardData || window.clipboardData).getData('text');
+      var digits = text.replace(/\D/g, '').slice(0, 4);
+      digits.split('').forEach(function(d, i) {
+        if (pinFields[i]) pinFields[i].value = d;
+      });
+      updatePinStyle(pinFields);
+      var nextEmpty = pinFields.findIndex(function(f) { return f.value === ''; });
+      if (nextEmpty >= 0) pinFields[nextEmpty].focus();
+      else pinFields[3].focus();
+      checkSigninReady();
+    });
+
+    // Focus first on click anywhere in pin row
+    field.addEventListener('focus', function() {
+      // Find first empty field and redirect focus there
+      var firstEmpty = pinFields.findIndex(function(f) { return f.value === ''; });
+      if (firstEmpty >= 0 && firstEmpty !== idx) {
+        pinFields[firstEmpty].focus();
+      }
+    });
+  });
+
+  btnSignin.addEventListener('click', function() {
+    var locationId = sel.value;
+    var staffName  = staff.value.trim();
+    var pin        = pinFields.map(function(f) { return f.value; }).join('');
+
+    if (!locationId || !staffName || pin.length !== 4) return;
+
+    setSigninError('');
+    showLoading('Memeriksa PIN…');
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        hideLoading();
+        if (res.success) {
+          onSigninSuccess(res, locationId, staffName);
+        } else {
+          shakePin(pinFields);
+          setSigninError(res.error || 'PIN salah. Coba lagi.');
+        }
+      })
+      .withFailureHandler(function(err) {
+        hideLoading();
+        shakePin(pinFields);
+        setSigninError('Terjadi kesalahan. Coba lagi.');
+        console.error('validatePin error:', err);
+      })
+      .validatePin(locationId, pin);
+  });
+}
+
+function updatePinStyle(pinFields) {
+  pinFields.forEach(function(f) {
+    if (f.value) f.classList.add('filled');
+    else f.classList.remove('filled');
+  });
+}
+
+function shakePin(pinFields) {
+  var row = document.getElementById('pin-row');
+  row.classList.remove('shake');
+  // Force reflow
+  void row.offsetWidth;
+  row.classList.add('shake');
+  pinFields.forEach(function(f) { f.value = ''; f.classList.remove('filled'); });
+  pinFields[0].focus();
+  // Update button state
+  document.getElementById('btn-signin').disabled = true;
+  setTimeout(function() { row.classList.remove('shake'); }, 600);
+}
+
+function setSigninError(msg) {
+  document.getElementById('pin-error').textContent = msg;
+}
+
+function onSigninSuccess(res, locationId, staffName) {
+  APP.location      = res.location;
+  APP.staffName     = staffName;
+  APP.products      = res.products || [];
+  APP.openingStocks = res.stock || {};
+  APP.closingStocks = Object.assign({}, res.stock || {});
+  APP.cashIn        = 0;
+  APP.cashOut       = 0;
+  APP.cashNotes     = '';
+  APP.generalNotes  = '';
+  APP.isUpdate      = false;
+  APP.prevSessionId = null;
+  APP.prevSubmittedAt = null;
+
+  // If there's a prior recap today, enter update mode
+  if (res.todayRecap) {
+    APP.isUpdate      = true;
+    APP.prevSessionId = res.todayRecap.sessionId;
+    APP.prevSubmittedAt = res.todayRecap.submittedAt;
+    APP.cashIn        = res.todayRecap.cashIn || 0;
+    APP.cashOut       = res.todayRecap.cashOut || 0;
+    APP.cashNotes     = res.todayRecap.cashNotes || '';
+    APP.generalNotes  = res.todayRecap.generalNotes || '';
+    // Pre-fill closing stocks from previous submission
+    if (res.todayRecap.closingStocks) {
+      Object.assign(APP.closingStocks, res.todayRecap.closingStocks);
+    }
+  }
+
+  renderRecapScreen();
+  showScreen('recap');
+}
+
+// ============================================================
+// SCREEN 2 — RECAP FORM
+// ============================================================
+
+function setupRecapHandlers() {
+  document.getElementById('btn-back').addEventListener('click', function() {
+    if (confirm('Keluar dari rekap? Data yang belum disimpan akan hilang.')) {
+      resetSigninForm();
+      showScreen('signin');
+    }
+  });
+
+  document.getElementById('inp-cash-in').addEventListener('input', updateSummary);
+  document.getElementById('inp-cash-out').addEventListener('input', updateSummary);
+
+  document.getElementById('btn-submit').addEventListener('click', handleSubmit);
+}
+
+function renderRecapScreen() {
+  var loc = APP.location;
+
+  // Top bar
+  document.getElementById('topbar-loc-name').textContent =
+    (loc.emoji || '🏪') + ' ' + loc.displayName;
+  document.getElementById('topbar-meta').textContent =
+    formatLongDate(new Date()) + ' · ' + APP.staffName;
+
+  var badge = document.getElementById('topbar-badge');
+  if (APP.isUpdate) {
+    badge.textContent = '✏️ Update';
+    badge.className = 'topbar-badge badge-update';
+  } else {
+    badge.textContent = '✦ Baru';
+    badge.className = 'topbar-badge badge-new';
+  }
+
+  // Update banner
+  var banner = document.getElementById('update-banner');
+  if (APP.isUpdate && APP.prevSubmittedAt) {
+    document.getElementById('update-banner-text').textContent =
+      'Rekap pukul ' + APP.prevSubmittedAt + ' dimuat — ubah seperlunya lalu kirim ulang.';
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+
+  // Stock table
+  renderStockTable();
+
+  // Cash fields
+  document.getElementById('inp-cash-in').value  = APP.cashIn  || '';
+  document.getElementById('inp-cash-out').value = APP.cashOut || '';
+  document.getElementById('inp-cash-notes').value    = APP.cashNotes    || '';
+  document.getElementById('inp-general-notes').value = APP.generalNotes || '';
+
+  // Submit button
+  var btnSubmit = document.getElementById('btn-submit');
+  if (APP.isUpdate) {
+    btnSubmit.textContent = '💾 Perbarui Rekap';
+    btnSubmit.className   = 'btn btn-gold';
+  } else {
+    btnSubmit.textContent = '✅ Kirim Rekap Hari Ini';
+    btnSubmit.className   = 'btn btn-green';
+  }
+
+  updateSummary();
+}
+
+function renderStockTable() {
+  var tbody = document.getElementById('stock-table-body');
+  tbody.innerHTML = '';
+
+  APP.products.forEach(function(product) {
+    var opening = APP.openingStocks[product.productId] || 0;
+    var closing = APP.closingStocks[product.productId];
+    if (closing === undefined || closing === null) closing = opening;
+    var sold    = opening - closing;
+
+    var row = document.createElement('div');
+    row.className = 'stock-row';
+    row.dataset.productId = product.productId;
+
+    // Product name cell
+    var nameCell = document.createElement('div');
+    nameCell.className = 'stock-product';
+
+    var nameDiv = document.createElement('div');
+    nameDiv.className = 'stock-product-name';
+    nameDiv.textContent = (product.emoji || '') + ' ' + product.name;
+
+    var priceDiv = document.createElement('div');
+    priceDiv.className = 'stock-sold-price';
+    priceDiv.id = 'sold-price-' + product.productId;
+    if (sold > 0) {
+      priceDiv.textContent = formatIDRClient(sold * product.normalPrice);
+    }
+
+    nameCell.appendChild(nameDiv);
+    nameCell.appendChild(priceDiv);
+
+    // Opening stock cell
+    var openCell = document.createElement('div');
+    openCell.className = 'stock-opening';
+    openCell.textContent = opening;
+
+    // Closing stock — SwipeNumber
+    var swipeCell = document.createElement('div');
+    swipeCell.id = 'swipe-' + product.productId;
+
+    // Sold qty cell
+    var soldCell = document.createElement('div');
+    soldCell.className = 'stock-sold' + (sold > 0 ? ' has-sold' : '');
+    soldCell.id = 'sold-qty-' + product.productId;
+    soldCell.textContent = sold > 0 ? sold : '—';
+
+    row.appendChild(nameCell);
+    row.appendChild(openCell);
+    row.appendChild(swipeCell);
+    row.appendChild(soldCell);
+
+    tbody.appendChild(row);
+
+    // Mount SwipeNumber into swipeCell
+    mountSwipeNumber(swipeCell, product, opening, closing);
+  });
+}
+
+// ============================================================
+// SWIPENUMBER COMPONENT
+// A draggable pill for entering closing stock.
+// Drag up = increase, drag down = decrease.
+// Tap = convert to text input.
+// ============================================================
+
+function mountSwipeNumber(container, product, maxVal, initialVal) {
+  var pid     = product.productId;
+  var value   = initialVal;
+  var opening = maxVal;
+
+  var wrapper = document.createElement('div');
+  wrapper.className = 'swipe-number';
+
+  var pill = document.createElement('div');
+  pill.className = 'swipe-pill';
+  updatePillAppearance(pill, value, opening);
+
+  var input = document.createElement('input');
+  input.type        = 'number';
+  input.className   = 'swipe-input';
+  input.min         = '0';
+  input.max         = String(opening);
+  input.inputMode   = 'numeric';
+
+  wrapper.appendChild(pill);
+  wrapper.appendChild(input);
+  container.appendChild(wrapper);
+
+  // ---- Drag state ----
+  var dragActive   = false;
+  var dragStartY   = 0;
+  var dragStartVal = 0;
+  var velocity     = 0;
+  var lastY        = 0;
+  var lastTime     = 0;
+  var momentum     = null;
+  var moved        = false;
+  var DRAG_THRESHOLD = 5; // px before it counts as a drag
+
+  function clamp(v) {
+    return Math.max(0, Math.min(opening, Math.round(v)));
+  }
+
+  function setValue(v, skipApp) {
+    v = clamp(v);
+    value = v;
+    if (!skipApp) {
+      APP.closingStocks[pid] = v;
+    }
+    updatePillAppearance(pill, v, opening);
+    pill.textContent = v;
+
+    // Update sold qty cell
+    var sold = opening - v;
+    var soldCell = document.getElementById('sold-qty-' + pid);
+    if (soldCell) {
+      soldCell.textContent = sold > 0 ? sold : '—';
+      soldCell.className = 'stock-sold' + (sold > 0 ? ' has-sold' : '');
+    }
+    // Update sold price
+    var priceCell = document.getElementById('sold-price-' + pid);
+    if (priceCell) {
+      priceCell.textContent = sold > 0 ? formatIDRClient(sold * product.normalPrice) : '';
+    }
+    updateSummary();
+  }
+
+  function updatePillAppearance(el, v, max) {
+    el.classList.remove('state-unchanged', 'state-sold', 'state-zero');
+    var initialForThisProduct = APP.openingStocks[pid] || 0;
+    if (v === initialForThisProduct) {
+      el.classList.add('state-unchanged');
+    } else if (v === 0 && max > 0) {
+      el.classList.add('state-zero');
+    } else {
+      el.classList.add('state-sold');
+    }
+    el.textContent = v;
+  }
+
+  // Initialize display
+  setValue(value, true);
+
+  // ---- Pointer events for drag ----
+  function onPointerDown(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    cancelMomentum();
+    moved = false;
+    dragActive   = true;
+    dragStartY   = getClientY(e);
+    dragStartVal = value;
+    lastY        = dragStartY;
+    lastTime     = Date.now();
+    velocity     = 0;
+
+    document.addEventListener('pointermove', onPointerMove);
+    document.addEventListener('pointerup',   onPointerUp);
+    document.addEventListener('pointercancel', onPointerUp);
+  }
+
+  function onPointerMove(e) {
+    if (!dragActive) return;
+    var y    = getClientY(e);
+    var dy   = dragStartY - y; // up = positive
+
+    if (!moved && Math.abs(dy) > DRAG_THRESHOLD) moved = true;
+
+    var now = Date.now();
+    var dt  = now - lastTime;
+    if (dt > 0) velocity = (lastY - y) / dt; // px/ms
+    lastY    = y;
+    lastTime = now;
+
+    // 1 unit per 20px drag
+    var delta = Math.round(dy / 20);
+    setValue(clamp(dragStartVal + delta));
+  }
+
+  function onPointerUp(e) {
+    document.removeEventListener('pointermove', onPointerMove);
+    document.removeEventListener('pointerup',   onPointerUp);
+    document.removeEventListener('pointercancel', onPointerUp);
+
+    if (!moved) {
+      dragActive = false;
+      // Tap — show input
+      showInput();
+      return;
+    }
+
+    dragActive = false;
+    // Momentum scroll
+    startMomentum(velocity);
+  }
+
+  function startMomentum(v) {
+    var vel = v * 60; // scale velocity
+    var step = function() {
+      if (Math.abs(vel) < 0.1) { cancelMomentum(); return; }
+      setValue(clamp(value + vel));
+      vel *= 0.85;
+      momentum = requestAnimationFrame(step);
+    };
+    momentum = requestAnimationFrame(step);
+  }
+
+  function cancelMomentum() {
+    if (momentum) { cancelAnimationFrame(momentum); momentum = null; }
+  }
+
+  function getClientY(e) {
+    if (e.touches && e.touches.length > 0) return e.touches[0].clientY;
+    return e.clientY;
+  }
+
+  pill.addEventListener('pointerdown', onPointerDown);
+
+  // Touch fallback for browsers without Pointer Events
+  pill.addEventListener('touchstart', function(e) {
+    if (window.PointerEvent) return;
+    e.preventDefault();
+    onPointerDown(e);
+  }, { passive: false });
+
+  // ---- Tap to type ----
+  function showInput() {
+    input.value = value;
+    input.classList.add('visible');
+    pill.style.opacity = '0';
+    input.focus();
+    input.select();
+  }
+
+  function hideInput() {
+    var v = parseInt(input.value, 10);
+    if (!isNaN(v)) setValue(clamp(v));
+    input.classList.remove('visible');
+    pill.style.opacity = '';
+  }
+
+  input.addEventListener('blur', hideInput);
+  input.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') { input.blur(); }
+    if (e.key === 'Escape') {
+      input.value = value;
+      input.blur();
+    }
+  });
+  input.addEventListener('input', function() {
+    var v = parseInt(input.value, 10);
+    if (!isNaN(v)) {
+      APP.closingStocks[pid] = clamp(v);
+      updatePillAppearance(pill, clamp(v), opening);
+      var sold = opening - clamp(v);
+      var soldCell = document.getElementById('sold-qty-' + pid);
+      if (soldCell) {
+        soldCell.textContent = sold > 0 ? sold : '—';
+        soldCell.className = 'stock-sold' + (sold > 0 ? ' has-sold' : '');
+      }
+      var priceCell = document.getElementById('sold-price-' + pid);
+      if (priceCell) {
+        priceCell.textContent = sold > 0 ? formatIDRClient(sold * product.normalPrice) : '';
+      }
+      updateSummary();
+    }
+  });
+}
+
+// ============================================================
+// SUMMARY CARD — live updates
+// ============================================================
+
+function updateSummary() {
+  var totalSoldQty    = 0;
+  var estimatedRevenue = 0;
+
+  APP.products.forEach(function(p) {
+    var opening = APP.openingStocks[p.productId] || 0;
+    var closing = APP.closingStocks[p.productId];
+    if (closing === undefined || closing === null) closing = opening;
+    var sold = Math.max(0, opening - closing);
+    totalSoldQty     += sold;
+    estimatedRevenue += sold * p.normalPrice;
+  });
+
+  var cashInEl  = document.getElementById('inp-cash-in');
+  var cashOutEl = document.getElementById('inp-cash-out');
+  var cashIn    = parseFloat(cashInEl  ? cashInEl.value  : 0) || 0;
+  var cashOut   = parseFloat(cashOutEl ? cashOutEl.value : 0) || 0;
+  var selisih   = cashIn - cashOut - estimatedRevenue;
+
+  setText('sum-total-qty', totalSoldQty + ' pcs');
+  setText('sum-omset',     formatIDRClient(estimatedRevenue));
+  setText('sum-cash-in',   formatIDRClient(cashIn));
+  setText('sum-cash-out',  formatIDRClient(cashOut));
+
+  var selisihEl = document.getElementById('sum-selisih');
+  if (selisihEl) {
+    selisihEl.textContent = (selisih >= 0 ? '+' : '') + formatIDRClient(selisih);
+    selisihEl.className = 'summary-selisih-value ' + (selisih >= 0 ? 'positive' : 'negative');
+  }
+}
+
+function setText(id, val) {
+  var el = document.getElementById(id);
+  if (el) el.textContent = val;
+}
+
+// ============================================================
+// SUBMIT
+// ============================================================
+
+function handleSubmit() {
+  var cashInEl      = document.getElementById('inp-cash-in');
+  var cashOutEl     = document.getElementById('inp-cash-out');
+  var cashNotesEl   = document.getElementById('inp-cash-notes');
+  var generalNoteEl = document.getElementById('inp-general-notes');
+
+  var cashIn       = parseFloat(cashInEl.value)  || 0;
+  var cashOut      = parseFloat(cashOutEl.value) || 0;
+  var cashNotes    = cashNotesEl.value.trim();
+  var generalNotes = generalNoteEl.value.trim();
+
+  // Build items array
+  var items = APP.products.map(function(p) {
+    var opening = APP.openingStocks[p.productId] || 0;
+    var closing = APP.closingStocks[p.productId];
+    if (closing === undefined || closing === null) closing = opening;
+    return {
+      productId:    p.productId,
+      productName:  p.name,
+      openingStock: opening,
+      closingStock: Math.max(0, Math.min(opening, closing)),
+      normalPrice:  p.normalPrice
+    };
+  });
+
+  var payload = {
+    locationId:   APP.location.locationId,
+    staffName:    APP.staffName,
+    recapDate:    formatDateISO(new Date()),
+    items:        items,
+    cashIn:       cashIn,
+    cashOut:      cashOut,
+    cashNotes:    cashNotes,
+    generalNotes: generalNotes
+  };
+
+  showLoading(APP.isUpdate ? 'Memperbarui rekap…' : 'Mengirim rekap…');
+
+  google.script.run
+    .withSuccessHandler(function(res) {
+      hideLoading();
+      if (res.success) {
+        APP.lastResult = {
+          isUpdate:         APP.isUpdate,
+          locationName:     APP.location.displayName,
+          locationEmoji:    APP.location.emoji,
+          staffName:        APP.staffName,
+          date:             formatLongDate(new Date()),
+          totalSoldQty:     res.totalSoldQty || 0,
+          estimatedRevenue: res.estimatedRevenue || 0,
+          cashIn:           cashIn,
+          cashOut:          cashOut
+        };
+        renderSuccessScreen();
+        showScreen('success');
+      } else {
+        showToast('Gagal: ' + (res.error || 'Terjadi kesalahan.'));
+      }
+    })
+    .withFailureHandler(function(err) {
+      hideLoading();
+      showToast('Terjadi kesalahan server. Coba lagi.');
+      console.error('submitRecap error:', err);
+    })
+    .submitRecap(payload);
+}
+
+// ============================================================
+// SCREEN 3 — SUCCESS
+// ============================================================
+
+function setupSuccessHandlers() {
+  document.getElementById('btn-restart').addEventListener('click', function() {
+    resetSigninForm();
+    showScreen('signin');
+  });
+}
+
+function renderSuccessScreen() {
+  var r = APP.lastResult;
+  if (!r) return;
+
+  document.getElementById('success-icon').textContent = r.isUpdate ? '💾' : '✅';
+  document.getElementById('success-subtitle').textContent =
+    (r.locationEmoji || '🏪') + ' ' + r.locationName + '  ·  ' + r.staffName + '\n' + r.date;
+
+  setText('suc-qty',     r.totalSoldQty + ' pcs');
+  setText('suc-omset',   formatIDRClient(r.estimatedRevenue));
+  setText('suc-cash-in', formatIDRClient(r.cashIn));
+  setText('suc-cash-out',formatIDRClient(r.cashOut));
+}
+
+// ============================================================
+// RESET SIGN-IN FORM
+// ============================================================
+
+function resetSigninForm() {
+  var pinFields = Array.from(document.querySelectorAll('.pin-field'));
+  pinFields.forEach(function(f) { f.value = ''; f.classList.remove('filled'); });
+  document.getElementById('inp-staff').value = '';
+  document.getElementById('sel-location').value = '';
+  document.getElementById('pin-error').textContent = '';
+  document.getElementById('btn-signin').disabled = true;
+
+  // Reset APP state
+  APP.location        = null;
+  APP.staffName       = '';
+  APP.products        = [];
+  APP.openingStocks   = {};
+  APP.closingStocks   = {};
+  APP.cashIn          = 0;
+  APP.cashOut         = 0;
+  APP.cashNotes       = '';
+  APP.generalNotes    = '';
+  APP.isUpdate        = false;
+  APP.prevSessionId   = null;
+  APP.prevSubmittedAt = null;
+  APP.lastResult      = null;
+}
+
+// ============================================================
+// FORMATTING HELPERS (client-side)
+// ============================================================
+
+function formatIDRClient(amount) {
+  var num = Math.round(amount);
+  return 'IDR ' + num.toLocaleString('id-ID');
+}
+
+function formatDateISO(date) {
+  var tz = 'Asia/Jakarta';
+  var y  = date.toLocaleString('en-CA', { timeZone: tz, year:  'numeric' });
+  var m  = date.toLocaleString('en-CA', { timeZone: tz, month: '2-digit' });
+  var d  = date.toLocaleString('en-CA', { timeZone: tz, day:   '2-digit' });
+  // toLocaleString with en-CA gives YYYY-MM-DD when year+month+day requested
+  return date.toLocaleDateString('en-CA', { timeZone: tz });
+}
+
+function formatLongDate(date) {
+  var days   = ['Minggu','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
+  var months = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  try {
+    var opts = { timeZone: 'Asia/Jakarta', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' };
+    return date.toLocaleDateString('id-ID', opts);
+  } catch (e) {
+    return date.toDateString();
+  }
+}
+</script>

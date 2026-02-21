@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Goed Bos · Rekap Harian</title>
+  <?!= include('Style.css') ?>
+</head>
+<body>
+
+<div id="app">
+
+  <!-- ============================================================
+       SCREEN 1 — SIGN IN
+       ============================================================ -->
+  <div id="screen-signin" class="screen active">
+
+    <div class="signin-header">
+      <span class="brand-emoji">🍪</span>
+      <h1>Goed Bos</h1>
+      <p>Rekap Harian Outlet</p>
+    </div>
+
+    <div class="signin-body">
+
+      <div class="field-group">
+        <label class="field-label" for="sel-location">Lokasi</label>
+        <select id="sel-location">
+          <option value="">— Pilih lokasi —</option>
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="inp-staff">Nama</label>
+        <input type="text" id="inp-staff" placeholder="Nama kamu" autocomplete="off">
+      </div>
+
+      <div class="field-group">
+        <label class="field-label">PIN</label>
+        <div class="pin-row" id="pin-row">
+          <input class="pin-field" type="password" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="0" autocomplete="off">
+          <input class="pin-field" type="password" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="1" autocomplete="off">
+          <input class="pin-field" type="password" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="2" autocomplete="off">
+          <input class="pin-field" type="password" maxlength="1" inputmode="numeric" pattern="[0-9]" data-idx="3" autocomplete="off">
+        </div>
+        <div class="error-msg" id="pin-error"></div>
+      </div>
+
+      <button class="btn btn-primary" id="btn-signin" disabled>
+        Masuk →
+      </button>
+
+    </div>
+  </div>
+
+  <!-- ============================================================
+       SCREEN 2 — RECAP FORM
+       ============================================================ -->
+  <div id="screen-recap" class="screen">
+
+    <!-- Sticky top bar -->
+    <div class="topbar">
+      <button class="topbar-back" id="btn-back">← Keluar</button>
+      <div class="topbar-info">
+        <div class="topbar-loc" id="topbar-loc-name"></div>
+        <div class="topbar-meta" id="topbar-meta"></div>
+      </div>
+      <div class="topbar-badge" id="topbar-badge"></div>
+    </div>
+
+    <!-- Update banner (hidden when fresh) -->
+    <div class="update-banner hidden" id="update-banner">
+      <span>📝</span>
+      <span id="update-banner-text"></span>
+    </div>
+
+    <!-- Scrollable content -->
+    <div class="recap-scroll" id="recap-scroll">
+
+      <!-- Stock table -->
+      <div class="section-title">Stok & Penjualan</div>
+
+      <div class="stock-table-header">
+        <div>Produk</div>
+        <div>Awal</div>
+        <div>Akhir</div>
+        <div>Terjual</div>
+      </div>
+
+      <div id="stock-table-body">
+        <!-- Rows rendered by JS -->
+      </div>
+
+      <!-- Cash section -->
+      <div class="section-title" style="margin-top:8px;">Kas</div>
+
+      <div class="cash-section">
+        <div class="cash-row">
+          <span class="cash-label">💵 Cash In</span>
+          <span class="cash-prefix">IDR</span>
+          <input type="number" class="cash-input" id="inp-cash-in" placeholder="0" min="0" inputmode="numeric">
+        </div>
+        <div class="cash-row">
+          <span class="cash-label">💸 Cash Out</span>
+          <span class="cash-prefix">IDR</span>
+          <input type="number" class="cash-input" id="inp-cash-out" placeholder="0" min="0" inputmode="numeric">
+        </div>
+      </div>
+
+      <!-- Notes -->
+      <div class="notes-section">
+        <div>
+          <label class="field-label" for="inp-cash-notes">Catatan kas</label>
+          <textarea id="inp-cash-notes" placeholder="Opsional…" rows="2"></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="inp-general-notes">Catatan umum</label>
+          <textarea id="inp-general-notes" placeholder="Opsional…" rows="2"></textarea>
+        </div>
+      </div>
+
+      <!-- Summary card -->
+      <div class="summary-card">
+        <div class="summary-grid">
+          <div>
+            <div class="summary-item-label">Terjual</div>
+            <div class="summary-item-value" id="sum-total-qty">0 pcs</div>
+          </div>
+          <div>
+            <div class="summary-item-label">Est. Omset</div>
+            <div class="summary-item-value" id="sum-omset">IDR 0</div>
+          </div>
+          <div>
+            <div class="summary-item-label">Cash In</div>
+            <div class="summary-item-value" id="sum-cash-in">IDR 0</div>
+          </div>
+          <div>
+            <div class="summary-item-label">Cash Out</div>
+            <div class="summary-item-value" id="sum-cash-out">IDR 0</div>
+          </div>
+        </div>
+        <hr class="summary-divider">
+        <div class="summary-selisih-label">Selisih Kas</div>
+        <div class="summary-selisih-value" id="sum-selisih">IDR 0</div>
+      </div>
+
+      <!-- padding bottom -->
+      <div style="height: 12px;"></div>
+    </div>
+
+    <!-- Sticky submit button -->
+    <div class="submit-area">
+      <button class="btn" id="btn-submit">
+        ✅ Kirim Rekap Hari Ini
+      </button>
+    </div>
+
+  </div>
+
+  <!-- ============================================================
+       SCREEN 3 — SUCCESS
+       ============================================================ -->
+  <div id="screen-success" class="screen">
+    <div class="success-screen">
+      <div class="success-icon" id="success-icon">✅</div>
+      <div class="success-title">Rekap Terkirim!</div>
+      <div class="success-subtitle" id="success-subtitle"></div>
+
+      <div class="success-card" id="success-card">
+        <div class="success-row">
+          <span class="success-row-label">Total Terjual</span>
+          <span class="success-row-value" id="suc-qty"></span>
+        </div>
+        <div class="success-row">
+          <span class="success-row-label">Est. Omset</span>
+          <span class="success-row-value" id="suc-omset"></span>
+        </div>
+        <div class="success-row">
+          <span class="success-row-label">Cash In</span>
+          <span class="success-row-value" id="suc-cash-in"></span>
+        </div>
+        <div class="success-row">
+          <span class="success-row-label">Cash Out</span>
+          <span class="success-row-value" id="suc-cash-out"></span>
+        </div>
+      </div>
+
+      <button class="btn btn-outline" id="btn-restart">
+        ← Kembali ke Awal
+      </button>
+    </div>
+  </div>
+
+</div>
+
+<!-- Loading overlay -->
+<div class="loading-overlay hidden" id="loading-overlay">
+  <div class="spinner"></div>
+  <div class="loading-text" id="loading-text">Memuat…</div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<?!= include('Client.js') ?>
+
+</body>
+</html>
