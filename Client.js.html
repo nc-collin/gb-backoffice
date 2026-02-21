@@ -34,7 +34,7 @@ var LOCATIONS = [];
 
 (function init() {
   try {
-    LOCATIONS = JSON.parse('<?= locationsJson ?>');
+    LOCATIONS = window.LOCATIONS_DATA || [];
   } catch (e) {
     LOCATIONS = [];
   }
